@@ -1,5 +1,6 @@
 #include "search.h"
 
+#include <array>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -21,6 +22,7 @@
 namespace {
 
 constexpr int64_t kInfCost = (1LL << 60);
+constexpr uint64_t kMask60 = (1ULL << 60) - 1ULL;
 
 int mod60(int v) {
   int r = v % 60;
@@ -28,6 +30,74 @@ int mod60(int v) {
     r += 60;
   }
   return r;
+}
+
+uint64_t rot60(uint64_t mask, int shift) {
+  mask &= kMask60;
+  shift %= 60;
+  if (shift < 0) {
+    shift += 60;
+  }
+  if (shift == 0) {
+    return mask;
+  }
+  return ((mask << shift) | (mask >> (60 - shift))) & kMask60;
+}
+
+uint64_t bitreverse64(uint64_t v) {
+  v = ((v & 0x5555555555555555ULL) << 1) | ((v >> 1) & 0x5555555555555555ULL);
+  v = ((v & 0x3333333333333333ULL) << 2) | ((v >> 2) & 0x3333333333333333ULL);
+  v = ((v & 0x0F0F0F0F0F0F0F0FULL) << 4) | ((v >> 4) & 0x0F0F0F0F0F0F0F0FULL);
+  v = ((v & 0x00FF00FF00FF00FFULL) << 8) | ((v >> 8) & 0x00FF00FF00FF00FFULL);
+  v = ((v & 0x0000FFFF0000FFFFULL) << 16) |
+      ((v >> 16) & 0x0000FFFF0000FFFFULL);
+  v = (v << 32) | (v >> 32);
+  return v;
+}
+
+uint64_t negate_mod60_mask(uint64_t mask) {
+  // Map r -> (-r mod 60): keep bit 0, reverse bits 1..59.
+  uint64_t x = (mask >> 1) & ((1ULL << 59) - 1ULL);
+  uint64_t r = bitreverse64(x);
+  uint64_t y = r >> (64 - 59);
+  return ((y << 1) & kMask60) | (mask & 1ULL);
+}
+
+int pick_bit_from_mask(uint64_t mask, std::mt19937& rng) {
+  int cnt = __builtin_popcountll(mask);
+  if (cnt <= 0) {
+    return -1;
+  }
+  std::uniform_int_distribution<int> dist(0, cnt - 1);
+  int k = dist(rng);
+  uint64_t x = mask;
+  while (k-- > 0) {
+    x &= (x - 1);
+  }
+  return static_cast<int>(__builtin_ctzll(x));
+}
+
+uint64_t feasible_values_mask(const Instance& inst, const std::vector<int>& t,
+                              int node) {
+  // Values x for `t[node]` that keep all incident residues feasible.
+  uint64_t dom = kMask60;
+  for (int idx : inst.out_edges[node]) {
+    const auto& act = inst.activities[idx];
+    uint64_t val_mask = rot60(negate_mod60_mask(act.allowed_mask), t[act.v]);
+    dom &= val_mask;
+    if (dom == 0) {
+      return 0;
+    }
+  }
+  for (int idx : inst.in_edges[node]) {
+    const auto& act = inst.activities[idx];
+    uint64_t val_mask = rot60(act.allowed_mask, t[act.u]);
+    dom &= val_mask;
+    if (dom == 0) {
+      return 0;
+    }
+  }
+  return dom;
 }
 
 int64_t local_cost_for_value(const Instance& inst, const CostTables& cost,
@@ -219,11 +289,16 @@ SearchStats random_perturb(const Instance& inst, const CostTables& cost,
     if (new_cost >= kInfCost) {
       continue;
     }
+    int64_t delta = new_cost - cur_cost;
     cand.t[node] = pick;
-    cand.obj += (new_cost - cur_cost);
+    cand.obj += delta;
     stats.attempts += 1;
+    stats.feasible += 1;
     stats.accepts += 1;
     stats.net_gain += (cur_cost - new_cost);
+    if (delta > 0) {
+      stats.worse_accepts += 1;
+    }
   }
 
   stats.obj_out = cand.obj;
@@ -238,10 +313,24 @@ SearchStats node_sa(const Instance& inst, const CostTables& cost,
 
   SearchStats stats;
   stats.obj_in = cand.obj;
+  bool auto_temp = (temp_start <= 0.0 || temp_end <= 0.0);
+  double temp_start_used = temp_start;
+  double temp_end_used = temp_end;
+  if (auto_temp) {
+    temp_start_used = 1e4;
+    temp_end_used = 1e2;
+  }
+  stats.temp_start = temp_start_used;
+  stats.temp_end = temp_end_used;
+
+  constexpr int kMaxTempSamples = 16;
+  constexpr int kMinTempSamples = 6;
+  std::array<int64_t, kMaxTempSamples> pos_samples{};
+  int pos_count = 0;
+  bool calibrated = !auto_temp;
 
   const int n = inst.num_events;
   std::uniform_int_distribution<int> node_dist(0, n - 1);
-  std::uniform_int_distribution<int> val_dist(0, 59);
   std::uniform_real_distribution<double> prob_dist(0.0, 1.0);
 
   auto elapsed_sec = [&]() {
@@ -253,20 +342,36 @@ SearchStats node_sa(const Instance& inst, const CostTables& cost,
   // structured moves in moves.cpp.
   while (elapsed_sec() < time_limit_sec) {
     double progress = elapsed_sec() / std::max(1e-6, time_limit_sec);
-    double temp = temp_start * std::pow(temp_end / temp_start, progress);
+    double temp = temp_start_used *
+                  std::pow(temp_end_used / std::max(1e-9, temp_start_used),
+                           progress);
     int node = node_dist(rng);
     int cur_val = cand.t[node];
     int64_t cur_cost = local_cost_for_value(inst, cost, cand.t, node, cur_val);
     if (cur_cost >= kInfCost) {
+      stats.infeasible += 1;
       continue;
     }
-    int new_val = val_dist(rng);
-    if (new_val == cur_val) {
+
+    // Sample only values that keep all incident residues feasible (fast mask
+    // intersection), to avoid wasting most proposals on infeasible moves.
+    uint64_t dom = feasible_values_mask(inst, cand.t, node);
+    if (dom == 0) {
+      stats.infeasible += 1;
+      continue;
+    }
+    dom &= ~(1ULL << cur_val);
+    if (dom == 0) {
+      continue;
+    }
+    int new_val = pick_bit_from_mask(dom, rng);
+    if (new_val < 0) {
       continue;
     }
     int64_t new_cost =
         local_cost_for_value(inst, cost, cand.t, node, new_val);
     if (new_cost >= kInfCost) {
+      stats.infeasible += 1;
       continue;
     }
     int64_t delta = new_cost - cur_cost;
@@ -278,12 +383,33 @@ SearchStats node_sa(const Instance& inst, const CostTables& cost,
       }
     }
     stats.attempts += 1;
+    stats.feasible += 1;
+    if (auto_temp && !calibrated && delta > 0 && pos_count < kMaxTempSamples) {
+      pos_samples[pos_count++] = delta;
+      if (pos_count >= kMinTempSamples) {
+        std::array<int64_t, kMaxTempSamples> tmp = pos_samples;
+        std::sort(tmp.begin(), tmp.begin() + pos_count);
+        int64_t med = tmp[pos_count / 2];
+        const double target_prob = 0.25;
+        const double denom = std::log(1.0 / target_prob);
+        double t0 = static_cast<double>(med) / std::max(1e-9, denom);
+        t0 = std::max(1.0, std::min(1e12, t0));
+        double t1 = std::max(1e-6, t0 * 0.01);
+        temp_start_used = t0;
+        temp_end_used = t1;
+        stats.temp_start = temp_start_used;
+        stats.temp_end = temp_end_used;
+        calibrated = true;
+      }
+    }
     if (accept) {
       cand.t[node] = new_val;
       cand.obj += delta;
       stats.accepts += 1;
       if (delta < 0) {
         stats.net_gain += -delta;
+      } else if (delta > 0) {
+        stats.worse_accepts += 1;
       }
     }
   }

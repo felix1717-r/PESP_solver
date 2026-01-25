@@ -13,9 +13,15 @@
 // objective is evaluated using precomputed per-activity residue costs.
 struct SearchStats {
   int64_t attempts = 0;
+  int64_t feasible = 0;
+  int64_t infeasible = 0;
   int64_t accepts = 0;
+  int64_t worse_accepts = 0;
+  int64_t allow_worse = 0;
   int64_t net_gain = 0;
   double time_sec = 0.0;
+  double temp_start = 0.0;
+  double temp_end = 0.0;
   int64_t obj_in = 0;
   int64_t obj_out = 0;
 };

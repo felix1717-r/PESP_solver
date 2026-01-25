@@ -39,6 +39,11 @@ struct LineGroup {
   std::vector<int> path_nodes;
   std::vector<int> path_edge_idx;
   std::vector<int> path_edge_sign;
+  // Optional pattern library for the group's internal line edges (drive/wait).
+  // Each pattern is a vector of relative event times in {0..59} aligned with
+  // `nodes` (which equals `path_nodes` for valid path groups).
+  std::vector<std::vector<uint8_t>> base_patterns;
+  std::vector<int64_t> base_pattern_internal_cost;
 };
 
 struct LineCache {
@@ -55,11 +60,12 @@ TreeCache build_spanning_tree(const Instance& inst);
 
 SearchStats subtree_shift(const Instance& inst, const CostTables& cost,
                           const TreeCache& tree, Candidate& cand,
-                          std::mt19937& rng, int attempts);
+                          std::mt19937& rng, int attempts,
+                          int64_t allow_worse = 0);
 
 SearchStats subset_shift(const Instance& inst, const CostTables& cost,
                          Candidate& cand, std::mt19937& rng, int attempts,
-                         int min_size, int max_size);
+                         int min_size, int max_size, int64_t allow_worse = 0);
 
 SearchStats subtree_sa(const Instance& inst, const CostTables& cost,
                        const TreeCache& tree, Candidate& cand,
@@ -69,9 +75,14 @@ SearchStats subtree_sa(const Instance& inst, const CostTables& cost,
 LineCache build_line_cache(const Instance& inst, const std::string& events_path,
                            const std::string& activities_path);
 
+void build_line_patterns(const Instance& inst, const CostTables& cost,
+                         LineCache& lines, std::mt19937& rng,
+                         int patterns_per_group);
+
 SearchStats line_shift(const Instance& inst, const CostTables& cost,
                        const LineCache& lines, Candidate& cand,
-                       std::mt19937& rng, int max_passes);
+                       std::mt19937& rng, int max_passes,
+                       int64_t allow_worse = 0);
 
 SearchStats line_sa(const Instance& inst, const CostTables& cost,
                     const LineCache& lines, Candidate& cand,
@@ -85,7 +96,13 @@ SearchStats line_reopt(const Instance& inst, const CostTables& cost,
 SearchStats line_group_shift(const Instance& inst, const CostTables& cost,
                              const LineCache& lines, Candidate& cand,
                              std::mt19937& rng, int attempts, int min_groups,
-                             int max_groups);
+                             int max_groups, int64_t allow_worse = 0);
+
+SearchStats line_master_reopt(const Instance& inst, const CostTables& cost,
+                              const LineCache& lines, Candidate& cand,
+                              std::mt19937& rng, int max_sweeps,
+                              int max_patterns_per_group,
+                              double time_limit_sec);
 
 SearchStats stop_tree_reopt(const Instance& inst, const CostTables& cost,
                             const LineCache& lines, Candidate& cand,
@@ -94,4 +111,9 @@ SearchStats stop_tree_reopt(const Instance& inst, const CostTables& cost,
 SearchStats tree_subproblem_reopt(const Instance& inst, const CostTables& cost,
                                   const TreeCache& tree, Candidate& cand,
                                   std::mt19937& rng, int attempts,
-                                  int max_nodes);
+                                  int max_nodes, int64_t allow_worse = 0);
+
+SearchStats tree_subproblem_reopt_seeded(
+    const Instance& inst, const CostTables& cost, const TreeCache& tree,
+    Candidate& cand, std::mt19937& rng, const std::vector<int>& seed_nodes,
+    int attempts, int max_nodes, int64_t allow_worse = 0);

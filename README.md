@@ -21,14 +21,13 @@ Common flags:
 - `--seed <n>`: RNG seed (default: `12345`), does not guarentee determinism... Since program is time bound
 - `--target_obj <v>`: stop early once objective drops below `v` (default: `30000000`)
 - `--trace`: emit more progress logs to stderr
-- `--preprocess`: enable instance preprocessing (contractions / eliminations) (worse behaviour)
-- `--preprocess_heuristic`: enable additional heuristic contractions during preprocessing (worse behaviour)
 - `--ignore_levels <k>`, `--ignore_budget <w>`: enable an “ignore ladder” of relaxed objectives (level 4 seems good)
 - `--delaycut_rounds <k>`: enable `k` rounds of the delay-cut move (4 rounds seem good)
 - `--delaycut_ds <list|max>`: comma-separated list of `d` values, or a single max `d` meaning `1..d`
 - `--delaycut_max_iters <k>`: FM iterations per delay-cut evaluation (default: `200`)
 - `--delaycut_allow_worse <v>`: allow non-improving delay-cuts up to `v` (default: `0`)
 - `--delaycut_random`: use randomized initial partitions in delay-cut
+- `--warm_start <solution.csv>`: warm start mechanism to iterate over already established solutions
 
 ## Solver overview
 
@@ -45,22 +44,7 @@ every activity as a residue constraint.
   - `cost[i][r] = min (D - L) * W`
   - `best_duration[i][r] = argmin D`
 - The objective of a timetable is simply the sum of `cost[i][r]` across all
-  activities, plus a constant `objective_offset` introduced by preprocessing.
-
-### Preprocessing (optional, actually worse...)
-
-When `--preprocess` is enabled, the instance is reduced while preserving both
-feasibility and objective:
-
-1) **Contract fixed arcs** (`L == U`) by propagating modular offsets.
-2) **Remove bridges** (edges not on any cycle). Their best residue is fixed and
-   its cost is added to `objective_offset`.
-3) **Degree-2 elimination** to remove nodes of degree 2 exactly. With
-   `--preprocess_heuristic`, additional contractions are allowed even when the
-   two incident edges do not share a uniform weight.
-
-A mapping is stored so the solver can reconstruct original event times and
-durations in `solution.txt`.
+  activities
 
 ### Feasibility seed
 
@@ -109,7 +93,7 @@ When progress stalls, the solver tries larger diversification steps:
 ### Output
 
 The final event times `t` are converted back to per-activity durations using
-`best_duration[i][r]`, reconstructed through the preprocessing mapping if needed,
+`best_duration[i][r]`,
 and written as `solution.txt`.
 
 ## Verify
@@ -135,8 +119,6 @@ The output must contain exactly one line per activity id in ascending id order:
 ```text
 id; duration;
 ```
-
-The trailing semicolon after `duration` is required.
 
 ## Notes
 
